@@ -42,29 +42,6 @@ SADCHER_N3_CAPTION = (
     "success) is derivable from total task miss rate and is shown."
 )
 SADCHER_ROW = METHODS.index("sadcher")
-NOINC_ROW = METHODS.index("darts_no_incentive")
-
-# Fallback when recovered_n3_ffl.md cannot be parsed (handoff §3 defaults).
-FALLBACK_N3 = np.array(
-    [
-        [0.03, 0.10, 0.22],
-        [0.02, 0.09, 0.21],
-        [0.04, 0.13, 0.28],
-        [0.03, 0.33, 0.82],
-        [np.nan, np.nan, np.nan],
-    ],
-    dtype=float,
-)
-FALLBACK_FF = np.array(
-    [
-        [0.97, 0.90, 0.77],
-        [0.98, 0.91, 0.77],
-        [0.96, 0.87, 0.72],
-        [0.97, 0.67, 0.17],
-        [0.98, 0.69, 0.44],
-    ],
-    dtype=float,
-)
 
 CAPTION_TEXT = (
     "D1 admission-infeasibility breakdown across B1 stress. Left (N3 unreached "
@@ -145,29 +122,29 @@ def _parse_md_table(path: Path) -> Optional[Tuple[np.ndarray, np.ndarray]]:
             n3[i, j] = n3_val
         rows_parsed += 1
 
-    if rows_parsed < 12:
+    required = len(METHODS) * len(STRESS)
+    if rows_parsed < required:
+        return None
+    # SADCHER N3 is intentionally n/a; every other cell, including NoIncentive,
+    # must come from the recovered table.
+    if not np.all(np.isfinite(ff)):
+        return None
+    n3_required = np.ones_like(n3, dtype=bool)
+    n3_required[SADCHER_ROW, :] = False
+    if not np.all(np.isfinite(n3[n3_required])):
         return None
     return n3, ff
 
 
 def _load_matrices() -> Tuple[np.ndarray, np.ndarray, str]:
     parsed = _parse_md_table(MD_PATH)
-    if parsed is not None:
-        n3, ff = parsed
-        source = f"parsed {MD_PATH.name}"
-    else:
-        print(f"[fallback] could not parse {MD_PATH}; using default matrices", file=sys.stderr)
-        n3 = FALLBACK_N3.copy()
-        ff = FALLBACK_FF.copy()
-        source = "hardcoded defaults"
-
-    # recovered_n3_ffl.md omits darts_no_incentive; use handoff estimates.
-    if source.startswith("parsed"):
-        n3[NOINC_ROW, :] = FALLBACK_N3[NOINC_ROW, :]
-        ff[NOINC_ROW, :] = FALLBACK_FF[NOINC_ROW, :]
-        source += " + no_incentive defaults"
-
-    return n3, ff, source
+    if parsed is None:
+        raise SystemExit(
+            f"fig4: could not parse a complete {len(METHODS) * len(STRESS)}-cell "
+            f"N3/FF table from {MD_PATH}. Refusing to plot hardcoded estimates."
+        )
+    n3, ff = parsed
+    return n3, ff, f"parsed {MD_PATH.name}"
 
 
 def _print_markdown_table(name: str, matrix: np.ndarray) -> None:
