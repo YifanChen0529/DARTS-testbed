@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Manual recovery of 63-col rows from corrupted DARTS sweep CSVs.
 
-The new sweep's B1/{light,medium,heavy}/{darts, darts_nocert, cea_edf, sadcher}
-workspace logs have mixed-schema rows ({62, 59, 63}). pandas with on_bad_lines='skip'
-keeps the header-matching 62-col rows and drops the 63-col rows that carry
-n_miss_n3_unreached and n_miss_full_fidelity_late.
+The new sweep's B1/{light,medium,heavy}/{darts, darts_nocert, darts_no_incentive,
+cea_edf, sadcher} workspace logs have mixed-schema rows ({62, 59, 63}). pandas
+with on_bad_lines='skip' keeps the header-matching 62-col rows and drops the
+63-col rows that carry n_miss_n3_unreached and n_miss_full_fidelity_late.
 
 This script line-parses each corrupted CSV, picks out 63-field lines, parses them
 with a canonical 63-col header read from a known-clean file, and aggregates the
@@ -27,12 +27,14 @@ NEW_SWEEP = REPO_ROOT / "results_a1a2b1_20260521"
 # Adjust if your environment differs. Recomputed when --new_sweep_dir is set.
 CANONICAL_CLEAN = NEW_SWEEP / "exp_1" / "B1" / "energy_b02" / "darts_log.csv"
 
-# Cells to recover: only the corrupted ones (B1 light/medium/heavy × 4 methods).
-# darts_no_incentive cells are already clean (already covered by Prompt #16).
+# Cells to recover: B1 light/medium/heavy × 5 methods, including NoIncentive.
+# Mixed 59/62/63-col files are line-parsed; 63-col rows carry the N3/FFL fields.
+# NoIncentive logs are often 63-col, but Fig. 6 still needs these rows: the
+# heatmap previously substituted hardcoded estimates when this table omitted them.
 RECOVERY_CELLS = [
     (stress, method)
     for stress in ('light', 'medium', 'heavy')
-    for method in ('darts', 'darts_nocert', 'cea_edf', 'sadcher')
+    for method in ('darts', 'darts_nocert', 'darts_no_incentive', 'cea_edf', 'sadcher')
 ]
 
 EXPECTED_N_COLS = 63
