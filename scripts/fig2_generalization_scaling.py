@@ -17,9 +17,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from recover_63col import extract_63col_data_rows, load_canonical_header
-from util_csv import safe_read_csv
-import recover_63col as _recover_63col
+from util_csv import read_schema_rows, safe_read_csv
 
 REPO = Path(__file__).resolve().parents[1]
 NEW_SWEEP = REPO / "results_a1a2b1_20260521"
@@ -81,16 +79,6 @@ AK3_NOTE = (
     "the journal version."
 )
 
-_header_63: Optional[List[str]] = None
-
-
-def _header() -> List[str]:
-    global _header_63
-    if _header_63 is None:
-        _header_63 = load_canonical_header()
-    return _header_63
-
-
 def clean_df(path: Path) -> Optional[pd.DataFrame]:
     df = safe_read_csv(path)
     if df is None or df.empty or "episode" not in df.columns:
@@ -112,48 +100,55 @@ def conv_window_rows(df: pd.DataFrame) -> pd.DataFrame:
     return eval_sub.tail(2)
 
 
-def _conv_episodes_for_path(path: Path) -> List[int]:
-    """Episodes for metric aggregation; prefer {4500,5000}, else last two available."""
+def _timing_episodes_for_path(path: Path, cols: Sequence[str]) -> List[int]:
+    """Conv-window episodes that actually carry the requested timing columns.
+
+    Several B1/medium logs keep a 44-column header whose {4500, 5000} rows have
+    no auction-timing fields. The timing values live on earlier 59/63-column
+    generations. Prefer {4500, 5000} when those rows carry the columns; otherwise
+    use the last two timing-bearing episodes.
+    """
     eps: set[int] = set()
-    df = clean_df(path)
-    if df is not None:
-        eps.update(int(e) for e in df["episode"])
-    for row in extract_63col_data_rows(path, _header()):
+    for row in read_schema_rows(path):
+        if not any(col in row and str(row[col]).strip() not in ("", "N/A", "nan", "None") for col in cols):
+            continue
         try:
-            eps.add(int(float(row["episode"])))
+            eps.add(int(float(str(row.get("episode", "")).strip())))
         except (ValueError, TypeError):
             continue
     if not eps:
         return []
-    ordered = sorted(eps)
+    ordered = sorted(e for e in eps if e <= 5000)
+    if not ordered:
+        return []
     conv = [e for e in ordered if e in CONV_EPS]
     return conv if conv else ordered[-2:]
 
 
 def _merge_metric_row(path: Path, ep: int, cols: Sequence[str]) -> Dict[str, float]:
-    """Merge metric values at one episode; prefer rows that carry eval columns."""
+    """Read metric values at one episode from width-aware mixed-schema rows.
+
+    Later generations win. Pandas header alignment is not used: a 59-column row
+    under a 62-column header shifts ``max_t_auc_ms`` onto ``mean_A_k``, and a
+    44-column header drops later 59/63-column timing rows entirely.
+    """
     rec: Dict[str, float] = {}
-    for row in extract_63col_data_rows(path, _header()):
-        if int(float(row["episode"])) != ep:
+    for row in read_schema_rows(path):
+        try:
+            if int(float(str(row.get("episode", "")).strip())) != ep:
+                continue
+        except (ValueError, TypeError):
             continue
         for col in cols:
+            if col not in row:
+                continue
+            text = str(row[col]).strip()
+            if text in ("", "N/A", "nan", "None"):
+                continue
             try:
-                rec[col] = float(row[col])
-            except (ValueError, TypeError, KeyError):
-                pass
-    df = safe_read_csv(path)
-    if df is not None:
-        df = df.copy()
-        df.columns = df.columns.str.strip()
-        df["episode"] = pd.to_numeric(df["episode"], errors="coerce")
-        sub = df[df["episode"] == ep]
-        for _, r in sub.iterrows():
-            for col in cols:
-                if col not in df.columns:
-                    continue
-                v = pd.to_numeric(r.get(col), errors="coerce")
-                if pd.notna(v):
-                    rec[col] = float(v)
+                rec[col] = float(text)
+            except ValueError:
+                continue
     return rec
 
 
@@ -358,7 +353,7 @@ def diagnose_b4_medium() -> Dict[str, object]:
 
 
 def _t_auc_rows(path: Path) -> List[Dict[str, float]]:
-    eps = _conv_episodes_for_path(path)
+    eps = _timing_episodes_for_path(path, AK_COLS)
     rows = [_merge_metric_row(path, ep, AK_COLS) for ep in eps]
     return [r for r in rows if any(c in r for c in AK_COLS)]
 
@@ -429,7 +424,7 @@ def collect_t_auc() -> Tuple[Dict[str, List[float]], Dict[str, List[float]], Lis
 
 
 def _max_t_auc_conv(path: Path) -> List[float]:
-    return _metric_samples(path, "max_t_auc_ms", _conv_episodes_for_path(path))
+    return _metric_samples(path, "max_t_auc_ms", _timing_episodes_for_path(path, ["max_t_auc_ms"]))
 
 
 def _max_t_auc_all(path: Path) -> List[float]:
@@ -540,11 +535,6 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     OUT_PATH = out_dir / _FIG_NAME
     STRICT = bool(args.strict)
-    # Keep recover_63col canonical-header root in sync with this script's NEW_SWEEP.
-    _recover_63col.NEW_SWEEP = NEW_SWEEP
-    _recover_63col.CANONICAL_CLEAN = (
-        NEW_SWEEP / "exp_1" / "B1" / "energy_b02" / "darts_log.csv"
-    )
     print(f"[fig2] NEW_SWEEP={NEW_SWEEP}", file=sys.stderr)
     print(f"[fig2] OLD_RESULTS={OLD_RESULTS}", file=sys.stderr)
     print(f"[fig2] OUT_DIR={out_dir}", file=sys.stderr)
