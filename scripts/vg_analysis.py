@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from util_csv import safe_read_csv
+from util_csv import safe_read_csv, schema_numeric_values
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _parser = argparse.ArgumentParser(description="V.G T1 / T3 R_measured / Table II–D1 breakdown.")
@@ -42,6 +42,14 @@ A_BAR = {'B1_CDR': 2, 'B2_LML': 3, 'B3_IQI': 1, 'B4_DEM': 4}
 
 
 def col_tail(p, col, window=CONV):
+    # Auction-timing columns live on 59/62/63-col rows that pandas drops or
+    # shifts when the file header is 44 or 62 columns. Read those by width.
+    if col == 'max_t_auc_ms':
+        vals = schema_numeric_values(p, col)
+        if not vals:
+            return None
+        tail = vals[-window:] if len(vals) >= window else vals
+        return pd.Series(tail, dtype=float)
     df = safe_read_csv(p)
     if df is None or col not in df.columns:
         return None
@@ -55,6 +63,9 @@ def cell_mean(p, col, window=CONV):
 
 
 def cell_max(p, col):
+    if col == 'max_t_auc_ms':
+        vals = schema_numeric_values(p, col)
+        return max(vals) if vals else None
     df = safe_read_csv(p)
     if df is None or col not in df.columns:
         return None
