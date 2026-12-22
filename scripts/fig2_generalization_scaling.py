@@ -171,8 +171,8 @@ def paths_b1(method: str) -> List[Path]:
 
 
 def paths_b2(method: str) -> List[Path]:
-    if method == "darts_no_incentive":
-        return sorted(NEW_SWEEP.glob("exp_*/B2/medium/darts_no_incentive_log.csv"))
+    # Curated B2 logs, including NoIncentive, live in the legacy_medium tree.
+    # sweep_a1a2b1 only contains B1 cells, so a NEW_SWEEP glob drops the curve.
     return sorted(OLD_RESULTS.glob(f"{method}_B2_LML_medium_seed*/{method}_log.csv"))
 
 
