@@ -44,6 +44,7 @@ from alg.defer_fallback import (
     compute_fallback_cost_ms,
     determine_sponsor_idx,
     execute_fallback_assign,
+    fallback_wcet_ms_for_job,
 )
 
 
@@ -499,7 +500,7 @@ def run_cea_edf_episode(
                             continue
                         if outcome == FallbackOutcome.DEGRADABLE_FALLBACK_NOW:
                             c_tilde = (
-                                workload.fallback_wcet_ms.get(job.node_id)
+                                fallback_wcet_ms_for_job(workload, job.node_id)
                                 if workload is not None
                                 else None
                             )
@@ -546,7 +547,7 @@ def run_cea_edf_episode(
                             continue
                         if outcome == FallbackOutcome.NONDEGRADABLE_N2_CASUALTY:
                             c_tilde = (
-                                workload.fallback_wcet_ms.get(job.node_id)
+                                fallback_wcet_ms_for_job(workload, job.node_id)
                                 if workload is not None
                                 else None
                             )

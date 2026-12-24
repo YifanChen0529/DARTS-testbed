@@ -48,6 +48,21 @@ class FallbackOutcome(Enum):
     SUCCESSFUL_AUCTION = "successful_auction"
 
 
+def fallback_wcet_ms_for_job(workload: Any, job_id: str) -> Optional[float]:
+    """Look up C̃^FB for a class id or a periodic instance id ``class#ell``.
+
+    DBench-4 fallback tables are keyed by class id (`J1`, `A`, …). EXP-2 mints
+    instance ids (`J1#0`, `A#2`, …). A miss on the instance key must fall back
+    to the class entry; otherwise Algorithm 1 treats every measurable fallback
+    as undefined and takes the N1 drop path.
+    """
+    table = getattr(workload, "fallback_wcet_ms", None) or {}
+    c_tilde_fb = table.get(job_id)
+    if c_tilde_fb is None and job_id is not None and "#" in str(job_id):
+        c_tilde_fb = table.get(str(job_id).split("#", 1)[0])
+    return c_tilde_fb
+
+
 def compute_fallback_cost_ms(
     sponsor_idx: int,
     job_id: str,
@@ -58,10 +73,10 @@ def compute_fallback_cost_ms(
 ) -> Optional[float]:
     """
     Eq. (26): c_FB_v = tau_{sp(v),v} + C̃^FB_{sp(v),v} + h_{sp(v),v}.
-    Returns None iff workload.fallback_wcet_ms[job_id] is None (case N1 trigger).
+    Returns None iff the job has no measurable fallback WCET (case N1 trigger).
     """
     _ = sponsor_idx
-    c_tilde_fb = workload.fallback_wcet_ms.get(job_id)
+    c_tilde_fb = fallback_wcet_ms_for_job(workload, job_id)
     if c_tilde_fb is None:
         return None
     dx = task_xy[0] - sponsor_pos[0]
