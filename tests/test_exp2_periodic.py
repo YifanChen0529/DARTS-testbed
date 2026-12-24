@@ -10,6 +10,14 @@ if _PROJECT_ROOT not in sys.path:
 
 import pytest
 
+from dataclasses import replace
+
+from alg.defer_fallback import (
+    FallbackOutcome,
+    classify_no_bidder_outcome,
+    compute_fallback_cost_ms,
+    fallback_wcet_ms_for_job,
+)
 from alg.periodic_release import (
     class_of,
     mint_instance_id,
@@ -18,7 +26,43 @@ from alg.periodic_release import (
     PeriodicReleaseManager,
     reset_exp2_runtime,
 )
+from envs.workloads import get_workload
 from scripts.csv_schema_tb import MAIN_CSV_HEADER_TB76, RELEASE_LOG_HEADER
+
+
+def test_periodic_instance_ids_resolve_class_fallback_wcet():
+    """EXP-2 minted ids must inherit the class fallback; otherwise N1 fires."""
+    wl = get_workload("B4_DEM")
+    assert fallback_wcet_ms_for_job(wl, "J1") == wl.fallback_wcet_ms["J1"]
+    assert fallback_wcet_ms_for_job(wl, "J1#0") == wl.fallback_wcet_ms["J1"]
+    assert fallback_wcet_ms_for_job(wl, "J4#29") == wl.fallback_wcet_ms["J4"]
+
+    class_cost = compute_fallback_cost_ms(
+        0, "J1", (0.0, 0.0), (1.5, 8.5), wl, 0.22
+    )
+    inst_cost = compute_fallback_cost_ms(
+        0, "J1#0", (0.0, 0.0), (1.5, 8.5), wl, 0.22
+    )
+    assert class_cost is not None
+    assert inst_cost == class_cost
+    assert (
+        classify_no_bidder_outcome(
+            "J1#0", 1000.0, 101000.0, 1000.0, inst_cost, False
+        )
+        == FallbackOutcome.DEGRADABLE_DEFER
+    )
+
+
+def test_undefined_fallback_still_n1_for_class_and_instance_ids():
+    wl = get_workload("B1_CDR")
+    empty = replace(wl, fallback_wcet_ms={"A": None})
+    assert fallback_wcet_ms_for_job(empty, "A") is None
+    assert fallback_wcet_ms_for_job(empty, "A#0") is None
+    assert compute_fallback_cost_ms(0, "A#0", (0.0, 0.0), (1.0, 1.0), empty, 0.22) is None
+    assert (
+        classify_no_bidder_outcome("A#0", 0.0, 150000.0, 1000.0, None, False)
+        == FallbackOutcome.NONDEGRADABLE_N1_DROP
+    )
 
 
 def test_id_minting_round_trip():

@@ -41,6 +41,7 @@ from alg.defer_fallback import (
     FallbackOutcome,
     classify_no_bidder_outcome,
     compute_fallback_cost_ms,
+    fallback_wcet_ms_for_job,
     determine_sponsor_idx,
     execute_fallback_assign,
 )
@@ -528,14 +529,10 @@ def run_episode(
                             continue
                         if outcome == FallbackOutcome.DEGRADABLE_FALLBACK_NOW:
                             c_tilde = (
-                                workload.fallback_wcet_ms.get(job.node_id)
+                                fallback_wcet_ms_for_job(workload, job.node_id)
                                 if workload is not None
                                 else None
                             )
-                            if c_tilde is None and workload is not None:
-                                c_tilde = workload.fallback_wcet_ms.get(
-                                    job.node_id.split("#")[0]
-                                )
                             if c_tilde is not None:
                                 execute_fallback_assign(
                                     agents,
@@ -577,14 +574,10 @@ def run_episode(
                             continue
                         if outcome == FallbackOutcome.NONDEGRADABLE_N2_CASUALTY:
                             c_tilde = (
-                                workload.fallback_wcet_ms.get(job.node_id)
+                                fallback_wcet_ms_for_job(workload, job.node_id)
                                 if workload is not None
                                 else None
                             )
-                            if c_tilde is None and workload is not None:
-                                c_tilde = workload.fallback_wcet_ms.get(
-                                    job.node_id.split("#")[0]
-                                )
                             if c_tilde is not None:
                                 execute_fallback_assign(
                                     agents,
