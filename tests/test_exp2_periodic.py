@@ -113,3 +113,88 @@ def test_sidecar_written_and_main_eval_header_untouched(tmp_path):
         header = f.readline().strip().split(",")
     assert header == RELEASE_LOG_HEADER
     reset_exp2_runtime()
+
+
+def test_periodic_merged_dag_is_wider_than_class_graph():
+    pytest.importorskip("torch", reason="DAG adjacency uses torch")
+    from alg.config_darts import DARTS_CONFIG
+    from envs.dag_task import DAGGraph
+    from envs.turtlebot3_spatial_env import TurtleBot3Env
+    from envs.workloads import get_workload
+
+    reset_exp2_runtime()
+    cfg = DARTS_CONFIG()
+    wl = get_workload("B4_DEM")
+    env = TurtleBot3Env(num_agents=4, cfg=cfg, workload=wl, seed=1)
+    env.reset()
+    class_dag = DAGGraph.from_workload(wl, cfg)
+    mgr = PeriodicReleaseManager(P=120000.0, L=2, D_v=120000.0)
+    mgr.bootstrap(env, cfg, wl, 120000.0, 2, 120000.0)
+    mgr.maybe_release(120000.0)
+    class_adj = class_dag.get_verified_adjacency_matrix()
+    merged_adj = mgr.merged_dag.get_verified_adjacency_matrix()
+    assert tuple(class_adj.shape) == (4, 4)
+    assert tuple(merged_adj.shape) == (8, 8)
+    reset_exp2_runtime()
+
+
+def test_periodic_training_graph_update_uses_class_dag():
+    pytest.importorskip("torch", reason="train_darts imports torch-backed agents")
+    from alg.config_darts import DARTS_CONFIG
+    from alg.darts_agent import DartsMARLAgent
+    from alg.periodic_release import set_exp2_runtime
+    from alg.train_darts import dag_for_graph_inference
+    from envs.turtlebot3_spatial_env import TurtleBot3Env
+    from envs.workloads import get_workload
+
+    reset_exp2_runtime()
+    cfg = DARTS_CONFIG()
+    wl = get_workload("B4_DEM")
+    env = TurtleBot3Env(num_agents=4, cfg=cfg, workload=wl, seed=1)
+    env.reset()
+    set_exp2_runtime(release_mode="periodic", release_period_ms=120000.0, num_releases=2)
+    mgr = PeriodicReleaseManager(P=120000.0, L=2, D_v=120000.0)
+    mgr.bootstrap(env, cfg, wl, 120000.0, 2, 120000.0)
+    mgr.maybe_release(120000.0)
+    agent = DartsMARLAgent(
+        agent_id="agent_1",
+        cfg=cfg,
+        seed=1,
+        spatial_state_dim=env.single_observation_size,
+    )
+    agent.dag_tracker = mgr.facade
+    merged = agent.dag_tracker.dag.get_verified_adjacency_matrix()
+    assert tuple(merged.shape) == (8, 8)
+    class_dag = dag_for_graph_inference([agent], env, cfg)
+    class_adj = class_dag.get_verified_adjacency_matrix()
+    assert tuple(class_adj.shape) == tuple(agent.psi_logits.shape) == (4, 4)
+    agent.update_graph(class_adj)
+    reset_exp2_runtime()
+
+
+def test_periodic_training_episode_does_not_crash_on_graph_update(tmp_path):
+    pytest.importorskip("torch", reason="train_darts requires torch")
+    import subprocess
+
+    cmd = [
+        sys.executable,
+        os.path.join(_PROJECT_ROOT, "alg", "train_darts.py"),
+        "--workload", "B4_DEM",
+        "--release_mode", "periodic",
+        "--release_period_ms", "10000",
+        "--num_releases", "2",
+        "--relative_deadline_ms", "10000",
+        "--max_episode_steps", "40",
+        "--global_deadline_ms", "30000",
+        "--num_episodes", "1",
+        "--save_interval", "100",
+        "--eval_episodes", "1",
+        "--results_dir", str(tmp_path),
+        "--exp_name", "periodic_train_graph",
+        "--random_seed", "1",
+    ]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = _PROJECT_ROOT
+    proc = subprocess.run(cmd, cwd=_PROJECT_ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+    assert "must match psi_logits" not in (proc.stdout + proc.stderr)

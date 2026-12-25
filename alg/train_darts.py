@@ -186,6 +186,22 @@ def set_episode_logging_verbose(verbose: bool, debug_auction: bool = False) -> N
 # Training loop
 # ---------------------------------------------------------------------------
 
+def dag_for_graph_inference(agents, env, cfg):
+    """Class-level DAG whose adjacency matches graph-inference ``psi_logits``.
+
+    Periodic EXP-2 rebinds ``dag_tracker`` to a merged multi-release graph with
+    one node per ``(class, ell)``. ``psi_logits`` stays ``n_class × n_class``,
+    so the merged adjacency cannot be used for ``L_graph``. Single-shot mode
+    keeps the tracker DAG, which is already class-level.
+    """
+    runtime = get_exp2_runtime()
+    if getattr(runtime, "release_mode", "single") == "periodic":
+        return DAGGraph.from_workload(runtime_workload(env, cfg), cfg)
+    if agents and getattr(agents[0], "dag_tracker", None) is not None:
+        return agents[0].dag_tracker.dag
+    return None
+
+
 def run_episode(
     env: TurtleBot3Env,
     agents: List[DartsMARLAgent],
@@ -2244,7 +2260,7 @@ def _run_training(args: argparse.Namespace) -> None:
         trajectory_a_coverage = coverage_tracker_a.freeze()
 
         # Algorithm 2: graph inference update L_graph(ψ; τ_k) with physically verified DAG
-        dag = agents[0].dag_tracker.dag if agents and agents[0].dag_tracker else None
+        dag = dag_for_graph_inference(agents, env, cfg)
         if dag is not None:
             device = agents[0].device
             verified_adj = dag.get_verified_adjacency_matrix().to(device)
@@ -2295,7 +2311,7 @@ def _run_training(args: argparse.Namespace) -> None:
         if log_per_commit_enabled:
             per_commit_log.extend(last_info_b.get("per_commit_records", []))
         # Algorithm 2 Step 9: graph inference update L_graph(ψ; τ̂_k) with Phase B trajectory
-        dag_b = agents[0].dag_tracker.dag if agents and agents[0].dag_tracker else None
+        dag_b = dag_for_graph_inference(agents, env, cfg)
         if dag_b is not None:
             verified_adj_b = dag_b.get_verified_adjacency_matrix().to(agents[0].device)
             for agent in agents:
