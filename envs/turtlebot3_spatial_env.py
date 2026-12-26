@@ -150,6 +150,9 @@ class TurtleBot3Env:
         self._sink_node_ids = tuple(
             s for s in workload.node_ids if s not in _all_predecessor_ids
         )
+        # Class-id sinks stay the reset baseline. Periodic mode remaps these to
+        # minted ``class#ell`` ids in ``register_job_instance``.
+        self._class_sink_node_ids = self._sink_node_ids
         if task_locations is not None:
             self.task_locations = dict(task_locations)
         else:
@@ -524,6 +527,12 @@ class TurtleBot3Env:
             self.completed_tasks_ms.clear()
         else:
             self.completed_tasks_ms = {}
+        # Drop minted instance sinks from the previous periodic episode so the
+        # next bootstrap can re-register the current release horizon.
+        self._sink_node_ids = tuple(getattr(self, "_class_sink_node_ids", self._sink_node_ids))
+        tr = getattr(self, "_completion_tracker", None)
+        if tr is not None:
+            tr._sink_node_ids = self._sink_node_ids
 
         self._positions = []
         self._battery_wh = []
@@ -838,10 +847,13 @@ class TurtleBot3Env:
         """EXP-2: register a minted ``class#ell`` id on every class-id-keyed env map.
 
         Required: ``task_locations`` (execute/move lookup). Extended: ``_workload_node_ids``,
-        ``_task_predecessors``, ``_completion_tracker._node_ids``. ``completed_tasks_ms`` is a
-        dict and accepts unknown-id writes. ``_sink_node_ids`` is left on class ids so the
-        AE e2e-miss test stays class-keyed (admitted periodic runs size global_deadline
-        past L*P). Agent ``dag_tracker.process_incoming_messages`` already skips unknown
+        ``_task_predecessors``, ``_completion_tracker._node_ids``, and ``_sink_node_ids``.
+        Completions are written under minted instance ids, so class-id sinks never
+        appear in ``completed_tasks_ms``. Leaving sinks class-keyed makes
+        ``task_time_ms`` stay None for the whole episode: eval then counts every
+        periodic run as a miss, and the first step past ``global_deadline_ms``
+        raises a false end-to-end miss even after every instance finished.
+        Agent ``dag_tracker.process_incoming_messages`` already skips unknown
         ids (simulation_env.py:159).
         """
         xy = self.task_locations.get(class_id)
@@ -859,9 +871,17 @@ class TurtleBot3Env:
         self._task_predecessors[instance_id] = minted_preds
         if instance_id not in self._workload_node_ids:
             self._workload_node_ids = tuple(self._workload_node_ids) + (instance_id,)
+        class_sinks = tuple(getattr(self, "_class_sink_node_ids", ()))
+        if class_id in class_sinks:
+            inst_sinks = [s for s in self._sink_node_ids if "#" in str(s)]
+            if instance_id not in inst_sinks:
+                inst_sinks.append(instance_id)
+            self._sink_node_ids = tuple(inst_sinks)
         tr = getattr(self, "_completion_tracker", None)
-        if tr is not None and instance_id not in tr._node_ids:
-            tr._node_ids = tuple(tr._node_ids) + (instance_id,)
+        if tr is not None:
+            if instance_id not in tr._node_ids:
+                tr._node_ids = tuple(tr._node_ids) + (instance_id,)
+            tr._sink_node_ids = self._sink_node_ids
 
     @property
     def single_observation_size(self) -> int:
