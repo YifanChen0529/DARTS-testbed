@@ -17,6 +17,7 @@ Unified with simulation_env: uses NetworkSimulator for NODE_COMPLETED broadcasts
 delivery to LocalDAGTracker; global clock _clock_ms drives both physics and network.
 """
 
+import heapq
 import logging
 import math
 import random
@@ -102,7 +103,11 @@ def _segments_intersect(
             p2_lo, p2_hi = min(cy, dy), max(cy, dy)
         return p1_lo <= p2_hi and p2_lo <= p1_hi
     t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom
-    s = ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / denom
+    # s is the parameter on segment (cx,cy)-(dx,dy): (C-A) × (B-A) / denom.
+    # The previous expression used (B-A) × (C-A), which flipped the sign of s
+    # and missed proper crossings (including default-map paths that clip an
+    # obstacle). Collinear overlap is handled above and is unchanged.
+    s = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / denom
     return 0.0 <= t <= 1.0 and 0.0 <= s <= 1.0
 
 
@@ -273,6 +278,84 @@ class TurtleBot3Env:
             return True
         return False
 
+    def _path_blocked(
+        self, start_xy: Tuple[float, float], end_xy: Tuple[float, float]
+    ) -> bool:
+        """True if the straight segment intersects any obstacle rectangle."""
+        if _distance(start_xy, end_xy) <= 1e-12:
+            return False
+        ax, ay = start_xy
+        bx, by = end_xy
+        for ox, oy, w, h in self.obstacles:
+            if self._line_intersects_rect(ax, ay, bx, by, ox, oy, w, h):
+                return True
+        return False
+
+    def _obstacle_corner_waypoints(self, margin_m: float = 0.08) -> List[Tuple[float, float]]:
+        """Collision-free corner waypoints just outside each axis-aligned obstacle."""
+        waypoints: List[Tuple[float, float]] = []
+        for ox, oy, w, h in self.obstacles:
+            for cx, cy in (
+                (ox - margin_m, oy - margin_m),
+                (ox + w + margin_m, oy - margin_m),
+                (ox - margin_m, oy + h + margin_m),
+                (ox + w + margin_m, oy + h + margin_m),
+            ):
+                px, py = self._clip_to_map(cx, cy)
+                if self._collides_obstacles(px, py):
+                    continue
+                if all(_distance((px, py), existing) > 1e-9 for existing in waypoints):
+                    waypoints.append((px, py))
+        return waypoints
+
+    def _next_navigation_hop(
+        self, start_xy: Tuple[float, float], target_xy: Tuple[float, float]
+    ) -> Tuple[float, float]:
+        """Next visibility-graph hop from start toward target around obstacles.
+
+        Direct motion is used when the straight segment is clear. Otherwise the
+        shortest path over obstacle-corner waypoints is followed one hop at a
+        time so an agent cannot stall on an obstacle face while the target sits
+        on the far side.
+        """
+        if not self._path_blocked(start_xy, target_xy):
+            return target_xy
+        nodes: List[Tuple[float, float]] = [start_xy, target_xy]
+        nodes.extend(self._obstacle_corner_waypoints())
+        n = len(nodes)
+        adj: List[List[Tuple[int, float]]] = [[] for _ in range(n)]
+        for i in range(n):
+            for j in range(i + 1, n):
+                if self._path_blocked(nodes[i], nodes[j]):
+                    continue
+                dist = _distance(nodes[i], nodes[j])
+                adj[i].append((j, dist))
+                adj[j].append((i, dist))
+        best = [float("inf")] * n
+        prev = [-1] * n
+        best[0] = 0.0
+        pq: List[Tuple[float, int]] = [(0.0, 0)]
+        while pq:
+            dist_u, u = heapq.heappop(pq)
+            if dist_u != best[u]:
+                continue
+            if u == 1:
+                break
+            for v, weight in adj[u]:
+                cand = dist_u + weight
+                if cand < best[v]:
+                    best[v] = cand
+                    prev[v] = u
+                    heapq.heappush(pq, (cand, v))
+        if prev[1] < 0:
+            return target_xy
+        hop = 1
+        while prev[hop] not in (0, -1):
+            hop = prev[hop]
+        if prev[hop] != 0:
+            return target_xy
+        return nodes[hop]
+
     def _wcet_travel_from_origin_ms(
         self,
         origin_xy: Tuple[float, float],
@@ -388,8 +471,9 @@ class TurtleBot3Env:
     ) -> Tuple[float, float, bool]:
         """
         Move agent toward target by _move_per_step. Used by EDF-driven navigation and RTA Fallback.
-        Wall-sliding: if diagonal move hits an obstacle, try X-only then Y-only so the agent can
-        slide along rectangle edges and reach the target instead of getting stuck.
+        When the straight segment to the target is clear, take that step. When an obstacle
+        blocks the segment, follow the next visibility-graph hop around the obstacle.
+        Wall-sliding remains as a last resort if the hop step itself collides.
         Returns (new_x, new_y, is_moving). If target is None or distance <= PICK_RADIUS_M, do not move.
         """
         x, y = self._positions[agent_id]
@@ -398,10 +482,19 @@ class TurtleBot3Env:
         dist = _distance((x, y), target_xy)
         if dist <= PICK_RADIUS_M:
             return (x, y, False)
-        tx, ty = target_xy
+
+        dest_xy = target_xy
+        if self._path_blocked((x, y), target_xy):
+            dest_xy = self._next_navigation_hop((x, y), target_xy)
+
+        tx, ty = dest_xy
+        hop_dist = _distance((x, y), dest_xy)
+        if hop_dist <= 1e-12:
+            tx, ty = target_xy
+            hop_dist = dist
         dx = tx - x
         dy = ty - y
-        scale = self._move_per_step / dist
+        scale = self._move_per_step / hop_dist
         move_x = dx * scale
         move_y = dy * scale
 
@@ -412,12 +505,12 @@ class TurtleBot3Env:
 
         # 2) Diagonal collided: try X-only (slide along vertical obstacle face)
         nx_x, ny_x = self._clip_to_map(x + move_x, y)
-        if not self._collides_obstacles(nx_x, ny_x):
+        if not self._collides_obstacles(nx_x, ny_x) and _distance((x, y), (nx_x, ny_x)) > 1e-9:
             return (nx_x, ny_x, True)
 
         # 3) X-only failed: try Y-only (slide along horizontal obstacle face)
         nx_y, ny_y = self._clip_to_map(x, y + move_y)
-        if not self._collides_obstacles(nx_y, ny_y):
+        if not self._collides_obstacles(nx_y, ny_y) and _distance((x, y), (nx_y, ny_y)) > 1e-9:
             return (nx_y, ny_y, True)
 
         # 4) All direct moves blocked: try perpendicular nudge to escape corner
