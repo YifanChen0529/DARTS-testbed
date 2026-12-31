@@ -50,6 +50,7 @@ from alg.darts_agent import partitioned_alloc
 from alg.darts_agent import _CERT_ENVELOPE_SCALES
 from alg.config_darts import DARTS_CONFIG
 from alg.tb3_instance import apply_instance_seed_runtime
+from alg.run_logs import reset_run_logs
 from scripts.csv_schema_tb import SUBROUND_LOG_HEADER
 from scripts.csv_schema_tb import RELEASE_LOG_HEADER
 
@@ -2066,6 +2067,9 @@ def _run_training(args: argparse.Namespace) -> None:
 
     log_path = os.path.join(_PROJECT_ROOT, cfg.results_dir, exp_name.replace(" ", "_"))
     os.makedirs(log_path, exist_ok=True)
+    # Fresh runs always start at episode 1 (or write one eval-only row). Drop any
+    # leftover append-mode logs so a retry cannot mix two trajectories.
+    reset_run_logs(log_path)
     set_exp2_runtime(
         log_path=log_path,
         D_v_ms=float(workload.relative_deadline_ms),
