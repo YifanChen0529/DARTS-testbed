@@ -38,6 +38,7 @@ from alg.darts_agent import (
 )
 from alg.config_darts import DARTS_CONFIG
 from alg.coverage import CoverageTracker
+from alg.run_logs import reset_run_logs
 from alg.defer_fallback import (
     FallbackOutcome,
     classify_no_bidder_outcome,
@@ -1236,6 +1237,7 @@ def main() -> None:
 
     log_path = os.path.join(_PROJECT_ROOT, cfg.results_dir, exp_name.replace(" ", "_"))
     os.makedirs(log_path, exist_ok=True)
+    reset_run_logs(log_path)
 
     try:
         from torch.utils.tensorboard import SummaryWriter as _TBWriter

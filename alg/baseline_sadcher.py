@@ -32,6 +32,7 @@ from envs.dag_task import DAGGraph, TaskNode
 from envs.eval_node_mapping import csv_subtask_slots, csv_task_time_ms, update_ready_times_on_completion
 from envs.workloads import get_workload, runtime_workload
 from alg.darts_agent import CommittedJob, energy_cost_wh
+from alg.run_logs import reset_run_logs
 from alg.sadcher_agent import (
     SadcherAgent,
     SadcherRewardNet,
@@ -1059,6 +1060,7 @@ def main() -> None:
 
     log_path = os.path.join(_PROJECT_ROOT, cfg.results_dir, exp_name.replace(" ", "_"))
     os.makedirs(log_path, exist_ok=True)
+    reset_run_logs(log_path)
 
     try:
         from torch.utils.tensorboard import SummaryWriter as _TBWriter
