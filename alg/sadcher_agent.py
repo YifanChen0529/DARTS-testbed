@@ -352,6 +352,8 @@ class SadcherAgent:
         """Assign a single task to this agent (no EDF, no feasibility check)."""
         self._queue.clear()
         if wcet_ms is None:
+            # cfg.task_wcets only has B1/B3 keys A–D. B2/B4 ids must be supplied
+            # by the caller from the runtime DAG; 20 s is a last-resort default.
             wcet_ms = getattr(self.cfg, "task_wcets", {}).get(node_id, 20000.0)
         d_v = (
             float(absolute_deadline_ms)
