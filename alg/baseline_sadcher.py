@@ -150,14 +150,40 @@ def _build_robot_features(
     return out
 
 
+def runtime_task_wcet_ms(
+    node_id: str,
+    dag: Optional[DAGGraph] = None,
+    cfg: Optional[SADCHER_CONFIG] = None,
+) -> float:
+    """WCET the SADCHER runtime must execute for ``node_id``.
+
+    DARTS and CEA-EDF drain ``DAGGraph.from_workload`` node WCETs. That factory
+    merges ``cfg.task_wcets`` over the workload, so B3 keeps the B1 A–D override
+    while B2/B4 keep their registered Pk/Hf/... and J1..J4 values.
+    ``cfg.task_wcets`` only contains A–D, so a cfg lookup falls through to the
+    20 s default on B2/B4 and makes those jobs run the wrong duration.
+    """
+    if dag is not None:
+        node = dag.get_node(node_id)
+        if node is not None:
+            return float(node.wcet)
+    wcets = getattr(cfg, "task_wcets", None) if cfg is not None else None
+    if wcets:
+        return float(wcets.get(node_id, 20000.0))
+    return 20000.0
+
+
 def _build_task_features(
     env: TurtleBot3Env,
     global_tracker: LocalDAGTracker,
     cfg: SADCHER_CONFIG,
     node_ids: Tuple[str, ...],
+    dag: Optional[DAGGraph] = None,
 ) -> np.ndarray:
     """Task features [M, task_feature_dim]: target_x/10, target_y/10, wcet_norm, precedence_onehot(3)."""
-    wcets = getattr(cfg, "task_wcets", {"A": 15000.0, "B": 25000.0, "C": 25000.0, "D": 30000.0})
+    wcets = {
+        nid: runtime_task_wcet_ms(nid, dag=dag, cfg=cfg) for nid in node_ids
+    }
     max_wcet = max(wcets.values()) if wcets else 30000.0
     states = global_tracker.node_states
     locs = getattr(env, "task_locations", {}) or {}
@@ -167,7 +193,7 @@ def _build_task_features(
         xy = locs.get(node_id, (0.0, 0.0))
         out[j, 0] = xy[0] / MAP_SIZE
         out[j, 1] = xy[1] / MAP_SIZE
-        wcet = wcets.get(node_id, 20000.0)
+        wcet = wcets[node_id]
         out[j, 2] = wcet / max_wcet if max_wcet > 0 else 0.0
         s = states.get(node_id, "WAITING_FOR_PREDECESSORS")
         if s == "WAITING_FOR_PREDECESSORS" or s == "WAITING":
@@ -343,7 +369,7 @@ def run_sadcher_episode(
         _t_epoch_auction_start = _time_for_auction.perf_counter()
         n_assigned_this_epoch = 0
         robot_f = _build_robot_features(env, agents, cfg, env.clock_ms)
-        task_f = _build_task_features(env, global_tracker, cfg, node_ids)
+        task_f = _build_task_features(env, global_tracker, cfg, node_ids, dag=dag)
         dist = _build_distances(env, node_ids)
         ready_mask = torch.tensor(
             [
@@ -387,7 +413,6 @@ def run_sadcher_episode(
             })
 
         # Apply assignments (no feasibility check)
-        task_wcets = getattr(cfg, "task_wcets", {"A": 15000.0, "B": 25000.0, "C": 25000.0, "D": 30000.0})
         locs = getattr(env, "task_locations", {}) or {}
         for i, node_id in assignment.items():
             if node_id == "idle":
@@ -400,7 +425,7 @@ def run_sadcher_episode(
                 "[Time: %.0fms] 🎯 Job %s ASSIGNED to Agent %d (Reward: %.2f)",
                 env.clock_ms, node_id, i + 1, reward_val,
             )
-            wcet = task_wcets.get(node_id, 20000.0)
+            wcet = runtime_task_wcet_ms(node_id, dag=dag, cfg=cfg)
             target_xy = locs.get(node_id)
             if target_xy is not None and hasattr(env, "estimate_dynamic_wcet_ms"):
                 budget_ms = env.estimate_dynamic_wcet_ms(i, target_xy, wcet) + delta_max_ms
