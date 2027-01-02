@@ -331,8 +331,12 @@ def run_sadcher_episode(
             observations = next_observations
             break
 
-        # SADCHER decision step: only run when at least one agent idle and one task READY (epoch-driven, mirrors DARTS)
-        has_idle = any(agents[i].get_active_job() is None for i in range(len(agents)))
+        # SADCHER decision step: only run when at least one live idle agent and one task READY.
+        # Crash-stopped agents (battery < e_safe) stay ineligible, matching DARTS/CEA-EDF.
+        has_idle = any(
+            agents[i].get_active_job() is None and not dones[i]
+            for i in range(len(agents))
+        )
         has_ready = any(
             global_tracker.node_states.get(node_ids[j]) == "READY" for j in range(M)
         )
@@ -353,7 +357,10 @@ def run_sadcher_episode(
             dtype=torch.float32, device=device,
         )
         idle_mask = torch.tensor(
-            [1.0 if agents[i].get_active_job() is None else 0.0 for i in range(len(agents))],
+            [
+                1.0 if (agents[i].get_active_job() is None and not dones[i]) else 0.0
+                for i in range(len(agents))
+            ],
             dtype=torch.float32, device=device,
         )
 
@@ -391,6 +398,8 @@ def run_sadcher_episode(
         locs = getattr(env, "task_locations", {}) or {}
         for i, node_id in assignment.items():
             if node_id == "idle":
+                continue
+            if dones[i]:
                 continue
             if global_tracker.node_states.get(node_id) != "READY":
                 continue
